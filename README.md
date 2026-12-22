@@ -45,7 +45,7 @@ Play-by-play data can optionally be added as extra context (who has the ball, wh
 - A **factorized spatio-temporal Transformer** (about 1.2M parameters at the default size) trained with a **supervised contrastive loss** and, optionally, an auxiliary action-prediction loss.
 - **Held-out evaluation**: nearest-centroid player retrieval on later games the model never trained on.
 - **Position filtering**: train a guards-only, forwards-only, or centers-only space.
-- **Visualization tools**: a 2-D t-SNE map with k-means cluster coloring, and an **animated GIF** of the embedding space forming during training.
+- **Visualization tools**: a 2-D t-SNE map with k-means cluster coloring.
 - A **player vector file** (`player_embeddings.npz`) you can query for similar players.
 
 ---
@@ -57,7 +57,7 @@ raw SportVU logs (.7z)           play-by-play CSV (optional)
         |                                   |
         v                                   v
   +--------------------------------------------------+
-  |  preprocess_sportvu.py                           |
+  |  preprocess.py                           |
   |  de-duplicate -> resample 25 Hz -> smooth ->     |
   |  window (7.7 s) -> orient court -> 16 features   |
   |  + PBP context + player roster                   |
@@ -74,7 +74,6 @@ raw SportVU logs (.7z)           play-by-play CSV (optional)
         |  snapshots/, embedding_growth.gif
         v
   visualize_embeddings.py   (t-SNE + k-means map)
-  animate_embeddings.py     (re-render the growth animation)
 ```
 
 **The training signal is player identification.** The model is never told "this player is a stretch big." It is only asked to tell players apart from their motion. The hope, which you can test with the tools here, is that the geometry that emerges (who ends up near whom) reflects genuine similarities in role and style, beyond just "which team" or "which position."
@@ -85,11 +84,10 @@ raw SportVU logs (.7z)           play-by-play CSV (optional)
 
 ```
 nba2vec/
-|-- preprocess_sportvu.py     # logs -> windows, play-by-play context, player roster
+|-- preprocess.py     # logs -> windows, play-by-play context, player roster
 |-- model.py                  # the Transformer encoder and the contrastive loss
 |-- train.py                  # data loading, sampling, training, evaluation, export
 |-- visualize_embeddings.py   # 2-D t-SNE map with k-means clusters
-|-- animate_embeddings.py     # growth animation from training snapshots
 `-- README.md
 ```
 
@@ -153,7 +151,7 @@ pip install scikit-learn matplotlib             # visualization and animation (P
 
 ```bash
 # 1. Windows + play-by-play context + roster
-python preprocess_sportvu.py \
+python preprocess.py \
     --raw_dir NBA-Player-Movements/data/2016.NBA.Raw.SportVU.Game.Logs \
     --out_dir processed_pbp \
     --pbp 2015-16_pbp.csv
@@ -184,7 +182,7 @@ python train.py --data_dir processed_pbp --roster processed_pbp/player_roster.js
 
 ## Step 1: Preprocessing
 
-`preprocess_sportvu.py` does everything between the raw logs and the training script. For every game it:
+`preprocess.py` does everything between the raw logs and the training script. For every game it:
 
 1. **Loads and de-duplicates** the moments (events overlap heavily).
 2. **Splits the game into continuous segments**, one per quarter, starting a new segment at any timestamp gap larger than 500 ms.
@@ -247,7 +245,7 @@ Tracking events and play-by-play events are joined **by period and game clock, n
 While reading each game, preprocessing also writes `player_roster.json`: player id to name, team, primary position (`G`, `F`, `C`, from the first letter of the label), and the raw label (`G`, `F`, `C`, or a hybrid such as `G-F`, `F-G`, `F-C`, `C-F`). A traded player keeps the team from his most recent game. To build only the roster:
 
 ```bash
-python preprocess_sportvu.py --raw_dir <game logs> --out_dir processed --roster_only
+python preprocess.py --raw_dir <game logs> --out_dir processed --roster_only
 ```
 
 ### Preprocessing flags
@@ -381,7 +379,7 @@ At the end, every player with at least `--export_min_windows` windows overall (d
 
 ### Snapshots and the growth animation
 
-By default, training saves about 40 frames of the evolving space (`--snapshot_every`; 0 disables). Each frame is the centroid of every class player's vector over a fixed set of windows. After training, `animate_embeddings.py` is run automatically to render `embedding_growth.gif`.
+By default, training saves about 40 frames of the evolving space (`--snapshot_every`; 0 disables). Each frame is the centroid of every class player's vector over a fixed set of windows.
 
 ---
 
@@ -423,33 +421,6 @@ Useful options: `--positions F` (fit on one position), `--min_windows` (hide thi
 
 ---
 
-## Step 5: Watching the space grow (animation)
-
-`train.py` ends by rendering `embedding_growth.gif` from the saved snapshots. You can re-render any finished run with different settings without retraining:
-
-```bash
-python animate_embeddings.py --run_dir runs/all \
-    --roster processed_pbp/player_roster.json \
-    --projection pca --fps 12 --label_top 20
-```
-
-| Option | Meaning |
-|---|---|
-| `--projection tsne` (default) | each frame is a t-SNE seeded with the previous frame's layout and then aligned to it, so points glide. Overall scale is normalized, so you see structure forming |
-| `--projection pca` | one fixed 2-D view fitted on the final frame is applied to every frame, so you also see the space expand from its untrained start |
-| `--smooth N` | in-between frames per saved frame (default 4) |
-| `--hold N` | extra frames holding the final layout (default 15) |
-| `--save_png` | also write one PNG per saved frame to `frames_png/` |
-
-The projected frames are saved in `snapshots/frames_2d.npz` (coordinates for every frame, steps, losses), so you can plot them yourself.
-
-Notes:
-- The animation shows only the training-class players, so its last frame will not match `tsne.png`, which includes everyone exported (different players, different vectors, a different t-SNE run).
-- t-SNE layouts can reorganize abruptly over a few frames when structure appears; `pca` is steadier.
-- Each snapshot costs a forward pass over about 10 windows per class player.
-
----
-
 ## Using the embeddings
 
 `player_embeddings.npz` contains:
@@ -467,24 +438,38 @@ Look up a player and find his nearest neighbors:
 ```python
 import json
 import numpy as np
+from preprocess import position_filter
 
-emb = np.load("runs/all/player_embeddings.npz")
-roster = json.load(open("processed_pbp/player_roster.json"))
-name = lambda pid: roster.get(str(pid), {}).get("name", f"id {pid}")
+save = "runs/all/player_embeddings.npz"
+positions = "G"
+roster = "player_roster.json"
+any_position = False
 
-def vector(query):
-    hits = [i for i, p in enumerate(emb["player_ids"]) if query.lower() in name(p).lower()]
+d = np.load(save)
+roster = json.load(open(roster))
+allowed = position_filter(roster, positions.split(","), any_position)
+id_to_name = {int(k): roster[str(k)]["name"] for k in allowed}
+def find_id(query):
+    """Case-insensitive substring match on the player's name."""
+    hits = [pid for pid, n in id_to_name.items() if query.lower() in n.lower()]
     if len(hits) != 1:
-        raise ValueError(f"{query!r} matched {[name(emb['player_ids'][i]) for i in hits]}")
+        raise ValueError(f"{query!r} matched {[id_to_name[h] for h in hits]}")
     return hits[0]
 
-def similar(query, n=5):
-    i = vector(query)
-    sims = emb["embeddings"] @ emb["embeddings"][i]        # unit vectors: dot product = cosine
-    top = np.argsort(-sims)[1:n + 1]                       # index 0 is the player himself
-    return [(name(emb["player_ids"][j]), round(float(sims[j]), 3)) for j in top]
+def vec(query, which="embeddings"):
+    pid = find_id(query)
+    rows = np.flatnonzero(d["player_ids"] == pid)
+    if len(rows) == 0:
+        raise ValueError(f"{id_to_name[pid]} isn't in the file (too few windows)")
+    return d[which][rows[0]]
 
-print(similar("Curry"))
+def similar(v, n=10,include_top=False):
+    sims = d["embeddings"] @ v
+    top = np.argsort(-sims)[0 if include_top else 1:n + 1]
+    return [(id_to_name.get(int(d["player_ids"][j]), int(d["player_ids"][j])), round(float(sims[j]), 10))
+            for j in top]
+
+print(similar(vec("Curry")))
 ```
 
 Guidance:
@@ -496,7 +481,7 @@ Guidance:
 
 ## Command-line reference
 
-### `preprocess_sportvu.py`
+### `preprocess.py`
 
 See [Preprocessing flags](#preprocessing-flags).
 
@@ -540,10 +525,6 @@ See [Preprocessing flags](#preprocessing-flags).
 | `--perplexity` | 15 | t-SNE perplexity (lowered automatically for small sets) |
 | `--label_top` | 0 (label all) | label only the N most-played players |
 | `--seed` | 0 | random seed |
-
-### `animate_embeddings.py`
-
-`--run_dir` (required), `--roster`, `--projection`, `--perplexity`, `--fps`, `--smooth`, `--hold`, `--label_top`, `--out`, `--save_png`, `--seed`. See [Step 5](#step-5-watching-the-space-grow-animation).
 
 ---
 
@@ -643,7 +624,6 @@ Please report the number of games used, the steps trained, and the seed, since r
 | `PBP fields: NOT found` | the data was processed without `--pbp`. Re-run preprocessing with it, or ignore (the extra features turn off automatically). |
 | Stale results after re-processing into the same folder | the memory-mapped copies are rebuilt when an `.npz` is newer; if in doubt delete `<data_dir>/mmap/`. |
 | Training or the final export is slow on CPU | use a GPU for full runs, or lower `--export_windows`, `--gallery_windows`, `--query_windows`, and the number of snapshots. |
-| Animation was skipped | training results are kept. Install `scikit-learn` and `matplotlib`, then run `animate_embeddings.py --run_dir <run>`. |
 
 ---
 
