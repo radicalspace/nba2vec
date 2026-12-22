@@ -1,5 +1,10 @@
 # nba2vec
 
+![Map of every player](https://github.com/radicalspace/nba2vec/blob/main/runs/exp1/tsne.png?raw=true)
+![Map of guards](https://github.com/radicalspace/nba2vec/blob/main/runs/exp2/tsne.png?raw=true)
+![Map of forwards](https://github.com/radicalspace/nba2vec/blob/main/runs/exp3/tsne.png?raw=true)
+![Map of centers](https://github.com/radicalspace/nba2vec/blob/main/runs/exp4/tsne.png?raw=true)
+
 **Learning player embeddings from raw NBA tracking data.**
 
 nba2vec trains a spatio-temporal Transformer to recognize an NBA player purely from how he moves. Every game from the 2015-16 season is represented as ten player points and a ball point moving on a court. The model reads a ~7.7-second window of that motion, focuses on one player, and produces a single vector. Windows from the same player are pulled together, windows from different players are pushed apart, and the result is an **embedding space in which players with similar movement behavior end up near each other**.
